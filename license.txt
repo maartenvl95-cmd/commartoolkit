@@ -1,0 +1,131 @@
+<?php
+/**
+ * Basis voor elke module.
+ *
+ * Nieuwe functie toevoegen = nieuwe class die hiervan erft en aanmelden in
+ * CT_Plugin::load_modules() (of via de filter `commar_toolkit_modules`).
+ *
+ * @package COMMAR_Toolkit
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+abstract class CT_Module {
+
+	/**
+	 * Unieke slug. Wordt gebruikt als sleutel in de opgeslagen opties.
+	 *
+	 * @return string
+	 */
+	abstract public function id();
+
+	/**
+	 * Titel zoals getoond op de instellingenpagina.
+	 *
+	 * @return string
+	 */
+	abstract public function title();
+
+	/**
+	 * Korte uitleg onder de titel.
+	 *
+	 * @return string
+	 */
+	public function description() {
+		return '';
+	}
+
+	/**
+	 * Velddefinities (naast de standaard 'enabled' toggle).
+	 *
+	 * Elk veld: array(
+	 *   'key'     => string,          // unieke sleutel binnen de module
+	 *   'label'   => string,
+	 *   'type'    => 'text|number|color|textarea|media',
+	 *   'default' => mixed,
+	 *   'help'    => string,          // optioneel
+	 *   'suffix'  => string,          // optioneel, bijv. 'px' / 'em'
+	 *   'step'    => string,          // optioneel, voor number
+	 * )
+	 *
+	 * @return array
+	 */
+	public function fields() {
+		return array();
+	}
+
+	/**
+	 * Hooks die alleen draaien wanneer de module aan staat.
+	 */
+	public function run() {}
+
+	/**
+	 * Front-end CSS die de plugin gebundeld in de <head> plaatst.
+	 *
+	 * @return string
+	 */
+	public function css() {
+		return '';
+	}
+
+	/**
+	 * Alle opgeslagen waarden van deze module.
+	 *
+	 * @return array
+	 */
+	protected function settings() {
+		$all = get_option( COMMAR_TOOLKIT_OPTION, array() );
+		return isset( $all[ $this->id() ] ) && is_array( $all[ $this->id() ] ) ? $all[ $this->id() ] : array();
+	}
+
+	/**
+	 * Eén waarde ophalen met fallback naar de field-default.
+	 *
+	 * @param string $key Veldsleutel.
+	 * @return mixed
+	 */
+	protected function get( $key ) {
+		$settings = $this->settings();
+		if ( isset( $settings[ $key ] ) && '' !== $settings[ $key ] ) {
+			return $settings[ $key ];
+		}
+		return $this->field_default( $key );
+	}
+
+	/**
+	 * Publieke wrapper voor de instellingenpagina.
+	 *
+	 * @param string $key Veldsleutel.
+	 * @return mixed
+	 */
+	public function value( $key ) {
+		return $this->get( $key );
+	}
+
+	/**
+	 * Default uit de velddefinitie halen (single source of truth).
+	 *
+	 * @param string $key Veldsleutel.
+	 * @return mixed
+	 */
+	protected function field_default( $key ) {
+		foreach ( $this->fields() as $field ) {
+			if ( isset( $field['key'] ) && $field['key'] === $key ) {
+				return isset( $field['default'] ) ? $field['default'] : '';
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Staat deze module aan?
+	 *
+	 * @return bool
+	 */
+	public function is_enabled() {
+		$settings = $this->settings();
+		return ! empty( $settings['enabled'] );
+	}
+}
