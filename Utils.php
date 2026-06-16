@@ -2,89 +2,148 @@
 
 namespace YahnisElsts\PluginUpdateChecker\v5p7\Vcs;
 
-use YahnisElsts\PluginUpdateChecker\v5p7\Utils;
+use Parsedown;
 
-if ( !class_exists(BitBucketApi::class, false) ):
+if ( !class_exists(GitHubApi::class, false) ):
 
-	class BitBucketApi extends Api {
-		/**
-		 * @var string
-		 */
-		private $username;
+	class GitHubApi extends Api {
+		use ReleaseAssetSupport;
+		use ReleaseFilteringFeature;
 
 		/**
-		 * @var string
+		 * @var string GitHub username.
 		 */
-		private $repository;
+		protected $userName;
+		/**
+		 * @var string GitHub repository name.
+		 */
+		protected $repositoryName;
 
-		public function __construct($repositoryUrl, $credentials = array()) {
+		/**
+		 * @var string Either a fully qualified repository URL, or just "user/repo-name".
+		 */
+		protected $repositoryUrl;
+
+		/**
+		 * @var string GitHub authentication token. Optional.
+		 */
+		protected $accessToken;
+
+		public function __construct($repositoryUrl, $accessToken = null) {
 			$path = wp_parse_url($repositoryUrl, PHP_URL_PATH);
 			if ( preg_match('@^/?(?P<username>[^/]+?)/(?P<repository>[^/#?&]+?)/?$@', $path, $matches) ) {
-				$this->username = $matches['username'];
-				$this->repository = $matches['repository'];
+				$this->userName = $matches['username'];
+				$this->repositoryName = $matches['repository'];
 			} else {
-				throw new \InvalidArgumentException('Invalid BitBucket repository URL: "' . $repositoryUrl . '"');
+				throw new \InvalidArgumentException('Invalid GitHub repository URL: "' . $repositoryUrl . '"');
 			}
 
-			parent::__construct($repositoryUrl, $credentials);
-		}
-
-		protected function getUpdateDetectionStrategies($configBranch) {
-			$strategies = array(
-				self::STRATEGY_STABLE_TAG => function () use ($configBranch) {
-					return $this->getStableTag($configBranch);
-				},
-			);
-
-			if ( ($configBranch === 'master' || $configBranch === 'main') ) {
-				$strategies[self::STRATEGY_LATEST_TAG] = array($this, 'getLatestTag');
-			}
-
-			$strategies[self::STRATEGY_BRANCH] = function () use ($configBranch) {
-				return $this->getBranch($configBranch);
-			};
-			return $strategies;
-		}
-
-		public function getBranch($branchName) {
-			$branch = $this->api('/refs/branches/' . $branchName);
-			if ( is_wp_error($branch) || empty($branch) ) {
-				return null;
-			}
-
-			//The "/src/{stuff}/{path}" endpoint doesn't seem to handle branch names that contain slashes.
-			//If we don't encode the slash, we get a 404. If we encode it as "%2F", we get a 401.
-			//To avoid issues, if the branch name is not URL-safe, let's use the commit hash instead.
-			$ref = $branch->name;
-			if ((urlencode($ref) !== $ref) && isset($branch->target->hash)) {
-				$ref = $branch->target->hash;
-			}
-
-			return new Reference(array(
-				'name' => $ref,
-				'updated' => $branch->target->date,
-				'downloadUrl' => $this->getDownloadUrl($branch->name),
-			));
+			parent::__construct($repositoryUrl, $accessToken);
 		}
 
 		/**
-		 * Get a specific tag.
+		 * Get the latest release from GitHub.
 		 *
-		 * @param string $tagName
 		 * @return Reference|null
 		 */
-		public function getTag($tagName) {
-			$tag = $this->api('/refs/tags/' . $tagName);
-			if ( is_wp_error($tag) || empty($tag) ) {
-				return null;
+		public function getLatestRelease() {
+			//The "latest release" endpoint returns one release and always skips pre-releases,
+			//so we can only use it if that's compatible with the current filter settings.
+			if (
+				$this->shouldSkipPreReleases()
+				&& (
+					($this->releaseFilterMaxReleases === 1) || !$this->hasCustomReleaseFilter()
+				)
+			) {
+				//Just get the latest release.
+				$release = $this->api('/repos/:user/:repo/releases/latest');
+				if ( is_wp_error($release) || !is_object($release) || !isset($release->tag_name) ) {
+					return null;
+				}
+				$foundReleases = array($release);
+			} else {
+				//Get a list of the most recent releases.
+				$foundReleases = $this->api(
+					'/repos/:user/:repo/releases',
+					array('per_page' => $this->releaseFilterMaxReleases)
+				);
+				if ( is_wp_error($foundReleases) || !is_array($foundReleases) ) {
+					return null;
+				}
 			}
 
-			return new Reference(array(
-				'name' => $tag->name,
-				'version' => ltrim($tag->name, 'v'),
-				'updated' => $tag->target->date,
-				'downloadUrl' => $this->getDownloadUrl($tag->name),
-			));
+			foreach ($foundReleases as $release) {
+				//Always skip drafts.
+				if ( isset($release->draft) && !empty($release->draft) ) {
+					continue;
+				}
+
+				//Skip pre-releases unless specifically included.
+				if (
+					$this->shouldSkipPreReleases()
+					&& isset($release->prerelease)
+					&& !empty($release->prerelease)
+				) {
+					continue;
+				}
+
+				$versionNumber = ltrim($release->tag_name, 'v'); //Remove the "v" prefix from "v1.2.3".
+
+				//Custom release filtering.
+				if ( !$this->matchesCustomReleaseFilter($versionNumber, $release) ) {
+					continue;
+				}
+
+				$reference = new Reference(array(
+					'name'        => $release->tag_name,
+					'version'     => $versionNumber,
+					'downloadUrl' => $release->zipball_url,
+					'updated'     => $release->created_at,
+					'apiResponse' => $release,
+				));
+
+				if ( isset($release->assets[0]) ) {
+					$reference->downloadCount = $release->assets[0]->download_count;
+				}
+
+				if ( $this->releaseAssetsEnabled ) {
+					//Use the first release asset that matches the specified regular expression.
+					if ( isset($release->assets, $release->assets[0]) ) {
+						$matchingAssets = array_values(array_filter($release->assets, array($this, 'matchesAssetFilter')));
+					} else {
+						$matchingAssets = array();
+					}
+
+					if ( !empty($matchingAssets) ) {
+						if ( $this->isAuthenticationEnabled() ) {
+							/**
+							 * Keep in mind that we'll need to add an "Accept" header to download this asset.
+							 *
+							 * @see setUpdateDownloadHeaders()
+							 */
+							$reference->downloadUrl = $matchingAssets[0]->url;
+						} else {
+							//It seems that browser_download_url only works for public repositories.
+							//Using an access_token doesn't help. Maybe OAuth would work?
+							$reference->downloadUrl = $matchingAssets[0]->browser_download_url;
+						}
+
+						$reference->downloadCount = $matchingAssets[0]->download_count;
+					} else if ( $this->releaseAssetPreference === Api::REQUIRE_RELEASE_ASSETS ) {
+						//None of the assets match the filter, and we're not allowed
+						//to fall back to the auto-generated source ZIP.
+						return null;
+					}
+				}
+
+				if ( !empty($release->body) ) {
+					$reference->changelog = Parsedown::instance()->text($release->body);
+				}
+
+				return $reference;
+			}
+
+			return null;
 		}
 
 		/**
@@ -93,84 +152,70 @@ if ( !class_exists(BitBucketApi::class, false) ):
 		 * @return Reference|null
 		 */
 		public function getLatestTag() {
-			$tags = $this->api('/refs/tags?sort=-target.date');
-			if ( !isset($tags, $tags->values) || !is_array($tags->values) ) {
+			$tags = $this->api('/repos/:user/:repo/tags');
+
+			if ( is_wp_error($tags) || !is_array($tags) ) {
 				return null;
 			}
 
-			//Filter and sort the list of tags.
-			$versionTags = $this->sortTagsByVersion($tags->values);
-
-			//Return the first result.
-			if ( !empty($versionTags) ) {
-				$tag = $versionTags[0];
-				return new Reference(array(
-					'name' => $tag->name,
-					'version' => ltrim($tag->name, 'v'),
-					'updated' => $tag->target->date,
-					'downloadUrl' => $this->getDownloadUrl($tag->name),
-				));
+			$versionTags = $this->sortTagsByVersion($tags);
+			if ( empty($versionTags) ) {
+				return null;
 			}
-			return null;
+
+			$tag = $versionTags[0];
+			return new Reference(array(
+				'name'        => $tag->name,
+				'version'     => ltrim($tag->name, 'v'),
+				'downloadUrl' => $tag->zipball_url,
+				'apiResponse' => $tag,
+			));
 		}
 
 		/**
-		 * Get the tag/ref specified by the "Stable tag" header in the readme.txt of a given branch.
+		 * Get a branch by name.
 		 *
-		 * @param string $branch
+		 * @param string $branchName
 		 * @return null|Reference
 		 */
-		protected function getStableTag($branch) {
-			$remoteReadme = $this->getRemoteReadme($branch);
-			if ( !empty($remoteReadme['stable_tag']) ) {
-				$tag = $remoteReadme['stable_tag'];
-
-				//You can explicitly opt out of using tags by setting "Stable tag" to
-				//"trunk" or the name of the current branch.
-				if ( ($tag === $branch) || ($tag === 'trunk') ) {
-					return $this->getBranch($branch);
-				}
-
-				return $this->getTag($tag);
-			}
-
-			return null;
-		}
-
-		/**
-		 * @param string $ref
-		 * @return string
-		 */
-		protected function getDownloadUrl($ref) {
-			return $this->getDownloadBaseUrl() . $ref . '.zip';
-		}
-
-		/**
-		 * Get the base URL for ZIP downloads from our repo. Includes the trailing slash.
-		 *
-		 * @return string
-		 */
-		protected function getDownloadBaseUrl() {
-			return sprintf(
-				'https://bitbucket.org/%s/%s/get/',
-				$this->username,
-				$this->repository
-			);
-		}
-
-		/**
-		 * Get the contents of a file from a specific branch or tag.
-		 *
-		 * @param string $path File name.
-		 * @param string $ref
-		 * @return null|string Either the contents of the file, or null if the file doesn't exist or there's an error.
-		 */
-		public function getRemoteFile($path, $ref = 'master') {
-			$response = $this->api('src/' . $ref . '/' . ltrim($path));
-			if ( is_wp_error($response) || !is_string($response) ) {
+		public function getBranch($branchName) {
+			$branch = $this->api('/repos/:user/:repo/branches/' . $branchName);
+			if ( is_wp_error($branch) || empty($branch) ) {
 				return null;
 			}
-			return $response;
+
+			$reference = new Reference(array(
+				'name'        => $branch->name,
+				'downloadUrl' => $this->buildArchiveDownloadUrl($branch->name),
+				'apiResponse' => $branch,
+			));
+
+			if ( isset($branch->commit, $branch->commit->commit, $branch->commit->commit->author->date) ) {
+				$reference->updated = $branch->commit->commit->author->date;
+			}
+
+			return $reference;
+		}
+
+		/**
+		 * Get the latest commit that changed the specified file.
+		 *
+		 * @param string $filename
+		 * @param string $ref Reference name (e.g. branch or tag).
+		 * @return \StdClass|null
+		 */
+		public function getLatestCommit($filename, $ref = 'master') {
+			$commits = $this->api(
+				'/repos/:user/:repo/commits',
+				array(
+					'path' => $filename,
+					'sha'  => $ref,
+				)
+			);
+			if ( !is_wp_error($commits) && isset($commits[0]) ) {
+				return $commits[0];
+			}
+			return null;
 		}
 
 		/**
@@ -180,33 +225,23 @@ if ( !class_exists(BitBucketApi::class, false) ):
 		 * @return string|null
 		 */
 		public function getLatestCommitTime($ref) {
-			$response = $this->api('commits/' . $ref);
-			if ( isset($response->values, $response->values[0], $response->values[0]->date) ) {
-				return $response->values[0]->date;
+			$commits = $this->api('/repos/:user/:repo/commits', array('sha' => $ref));
+			if ( !is_wp_error($commits) && isset($commits[0]) ) {
+				return $commits[0]->commit->author->date;
 			}
 			return null;
 		}
 
 		/**
-		 * Perform a BitBucket API 2.0 request.
+		 * Perform a GitHub API request.
 		 *
 		 * @param string $url
-		 * @param string $version
+		 * @param array $queryParams
 		 * @return mixed|\WP_Error
 		 */
-		public function api($url, $version = '2.0') {
-			$url = ltrim($url, '/');
-			$isSrcResource = Utils::startsWith($url, 'src/');
-
-			$url = implode('/', array(
-				'https://api.bitbucket.org',
-				$version,
-				'repositories',
-				$this->username,
-				$this->repository,
-				$url
-			));
+		protected function api($url, $queryParams = array()) {
 			$baseUrl = $url;
+			$url = $this->buildApiUrl($url, $queryParams);
 
 			$response = wp_remote_get($url, $this->getApiRequestHttpOptions());
 			if ( is_wp_error($response) ) {
@@ -217,19 +252,13 @@ if ( !class_exists(BitBucketApi::class, false) ):
 			$code = wp_remote_retrieve_response_code($response);
 			$body = wp_remote_retrieve_body($response);
 			if ( $code === 200 ) {
-				if ( $isSrcResource ) {
-					//Most responses are JSON-encoded, but src resources just
-					//return raw file contents.
-					$document = $body;
-				} else {
-					$document = json_decode($body);
-				}
+				$document = json_decode($body);
 				return $document;
 			}
 
 			$error = new \WP_Error(
-				'puc-bitbucket-http-error',
-				sprintf('BitBucket API error. Base URL: "%s",  HTTP status code: %d.', $baseUrl, $code)
+				'puc-github-http-error',
+				sprintf('GitHub API error. Base URL: "%s",  HTTP status code: %d.', $baseUrl, $code)
 			);
 			do_action('puc_api_error', $error, $response, $url, $this->slug);
 
@@ -237,22 +266,135 @@ if ( !class_exists(BitBucketApi::class, false) ):
 		}
 
 		/**
-		 * @param array $credentials
+		 * Build a fully qualified URL for an API request.
+		 *
+		 * @param string $url
+		 * @param array $queryParams
+		 * @return string
 		 */
+		protected function buildApiUrl($url, $queryParams) {
+			$variables = array(
+				'user' => $this->userName,
+				'repo' => $this->repositoryName,
+			);
+			foreach ($variables as $name => $value) {
+				$url = str_replace('/:' . $name, '/' . urlencode($value), $url);
+			}
+			$url = 'https://api.github.com' . $url;
+
+			if ( !empty($queryParams) ) {
+				$url = add_query_arg($queryParams, $url);
+			}
+
+			return $url;
+		}
+
+		/**
+		 * Get the contents of a file from a specific branch or tag.
+		 *
+		 * @param string $path File name.
+		 * @param string $ref
+		 * @return null|string Either the contents of the file, or null if the file doesn't exist or there's an error.
+		 */
+		public function getRemoteFile($path, $ref = 'master') {
+			$apiUrl = '/repos/:user/:repo/contents/' . $path;
+			$response = $this->api($apiUrl, array('ref' => $ref));
+
+			if ( is_wp_error($response) || !isset($response->content) || ($response->encoding !== 'base64') ) {
+				return null;
+			}
+			return base64_decode($response->content);
+		}
+
+		/**
+		 * Generate a URL to download a ZIP archive of the specified branch/tag/etc.
+		 *
+		 * @param string $ref
+		 * @return string
+		 */
+		public function buildArchiveDownloadUrl($ref = 'master') {
+			$url = sprintf(
+				'https://api.github.com/repos/%1$s/%2$s/zipball/%3$s',
+				urlencode($this->userName),
+				urlencode($this->repositoryName),
+				urlencode($ref)
+			);
+			return $url;
+		}
+
+		/**
+		 * Get a specific tag.
+		 *
+		 * @param string $tagName
+		 * @return void
+		 */
+		public function getTag($tagName) {
+			//The current GitHub update checker doesn't use getTag, so I didn't bother to implement it.
+			throw new \LogicException('The ' . __METHOD__ . ' method is not implemented and should not be used.');
+		}
+
 		public function setAuthentication($credentials) {
 			parent::setAuthentication($credentials);
+			//This property is no longer used internally, but is kept for backwards compatibility.
+			$this->accessToken = is_string($credentials) ? $credentials : null;
 
-			if (
-				is_array($credentials)
-				&& !empty($credentials['username'])
-				&& !empty($credentials['api_token'])
-			) {
-				$this->enableBasicAuth(
-					$credentials['username'],
-					$credentials['api_token'],
-					$this->getDownloadBaseUrl()
-				);
+			if ( is_string($credentials) && !empty($credentials) ) {
+				$repoApiBaseUrl = $this->buildApiUrl('/repos/:user/:repo/', []);
+				$this->enableBasicAuth($this->userName, $credentials, $repoApiBaseUrl);
 			}
+
+			//Assets sometimes need an Accept header, so we add a request filter even if basic
+			//authentication isn't enabled.
+			$this->enableDownloadRequestFilter();
+		}
+
+		protected function getUpdateDetectionStrategies($configBranch) {
+			$strategies = array();
+
+			if ( $configBranch === 'master' || $configBranch === 'main') {
+				//Use the latest release.
+				$strategies[self::STRATEGY_LATEST_RELEASE] = array($this, 'getLatestRelease');
+				//Failing that, use the tag with the highest version number.
+				$strategies[self::STRATEGY_LATEST_TAG] = array($this, 'getLatestTag');
+			}
+
+			//Alternatively, just use the branch itself.
+			$strategies[self::STRATEGY_BRANCH] = function () use ($configBranch) {
+				return $this->getBranch($configBranch);
+			};
+
+			return $strategies;
+		}
+
+		/**
+		 * Get the unchanging part of a release asset URL. Used to identify download attempts.
+		 *
+		 * @return string
+		 */
+		protected function getAssetApiBaseUrl() {
+			return sprintf(
+				'//api.github.com/repos/%1$s/%2$s/releases/assets/',
+				$this->userName,
+				$this->repositoryName
+			);
+		}
+
+		protected function getFilterableAssetName($releaseAsset) {
+			if ( isset($releaseAsset->name) ) {
+				return $releaseAsset->name;
+			}
+			return null;
+		}
+
+		public function filterUpdateDownloadRequestArgs($requestArgs, $url = '') {
+			//Release assets need an "Accept" header. See GitHub Docs:
+			//https://developer.github.com/v3/repos/releases/#get-a-single-release-asset
+			//Is WordPress trying to download one of our release assets?
+			if ( $this->releaseAssetsEnabled && (strpos($url, $this->getAssetApiBaseUrl()) !== false) ) {
+				$requestArgs['headers']['Accept'] = 'application/octet-stream';
+			}
+
+			return parent::filterUpdateDownloadRequestArgs($requestArgs, $url);
 		}
 	}
 

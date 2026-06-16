@@ -1,45 +1,70 @@
-<?php
-/**
- * Module: marge onder lijsten in Elementor tekst- en post-content widgets.
- *
- * @package COMMAR_Toolkit
- */
-
-if ( ! defined( 'ABSPATH' ) ) {
-	exit;
+.puc-debug-bar-panel-v5 pre {
+	margin-top: 0;
 }
 
-class CT_Module_List_Spacing extends CT_Module {
+/* Style the debug data table to match "widefat" table style used by WordPress. */
+table.puc-debug-data {
+    width: 100%;
+    clear: both;
+    margin: 0;
 
-	public function id() {
-		return 'list_spacing';
-	}
+    border-spacing: 0;
+    background-color: #f9f9f9;
 
-	public function title() {
-		return __( 'Lijst-marges', 'commar-toolkit' );
-	}
+    border-radius: 3px;
+    border: 1px solid #dfdfdf;
+    border-collapse: separate;
+}
 
-	public function description() {
-		return __( 'Voegt onderlinge ruimte toe onder lijsten in de Elementor "Tekstverwerker"- en "Berichtinhoud"-widget.', 'commar-toolkit' );
-	}
+table.puc-debug-data * {
+    word-wrap: break-word;
+}
 
-	public function fields() {
-		return array(
-			array(
-				'key'     => 'margin_bottom',
-				'label'   => __( 'Marge onder', 'commar-toolkit' ),
-				'type'    => 'number',
-				'default' => '1.5',
-				'suffix'  => 'em',
-				'step'    => '0.1',
-			),
-		);
-	}
+table.puc-debug-data th {
+	width: 11em;
+    padding: 7px 7px 8px;
+    text-align: left;
 
-	public function css() {
-		$m = $this->get( 'margin_bottom' );
-		$m = is_numeric( $m ) ? $m : '1.5';
+    font-family: "Georgia", "Times New Roman", "Bitstream Charter", "Times", serif;
+    font-weight: 400;
+    font-size: 14px;
+    line-height: 1.3em;
+    text-shadow: rgba(255, 255, 255, 0.804) 0 1px 0;
+}
 
-		return '.elementor-widget-text-editor ul,.elementor-widget-theme-post-content ul{margin-bottom:' . $m . 'em;}';
-	}
+table.puc-debug-data td, table.puc-debug-data th {
+    border-width: 1px 0;
+    border-style: solid;
+
+    border-top-color: #fff;
+    border-bottom-color: #dfdfdf;
+
+    text-transform: none;
+}
+
+table.puc-debug-data td {
+    color: #555;
+    font-size: 12px;
+    padding: 4px 7px 2px;
+    vertical-align: top;
+}
+
+.puc-ajax-response {
+	border: 1px solid #dfdfdf;
+	border-radius: 3px;
+	padding: 0.5em;
+	margin: 5px 0;
+	background-color: white;
+}
+
+.puc-ajax-nonce {
+	display: none;
+}
+
+.puc-ajax-response dt {
+	margin: 0;
+}
+
+.puc-ajax-response dd {
+	margin: 0 0 1em;
 }

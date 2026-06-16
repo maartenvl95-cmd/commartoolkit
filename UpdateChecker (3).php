@@ -1,58 +1,101 @@
 <?php
+namespace YahnisElsts\PluginUpdateChecker\v5p7;
 
-namespace YahnisElsts\PluginUpdateChecker\v5p7\Vcs;
+if ( !class_exists(OAuthSignature::class, false) ):
 
-if ( !trait_exists(VcsCheckerMethods::class, false) ) :
+	/**
+	 * A basic signature generator for zero-legged OAuth 1.0.
+	 */
+	class OAuthSignature {
+		private $consumerKey = '';
+		private $consumerSecret = '';
 
-	trait VcsCheckerMethods {
-		/**
-		 * @var string The branch where to look for updates. Defaults to "master".
-		 */
-		protected $branch = 'master';
-
-		/**
-		 * @var Api Repository API client.
-		 */
-		protected $api = null;
-
-		public function setBranch($branch) {
-			$this->branch = $branch;
-			return $this;
+		public function __construct($consumerKey, $consumerSecret) {
+			$this->consumerKey = $consumerKey;
+			$this->consumerSecret = $consumerSecret;
 		}
 
 		/**
-		 * Set authentication credentials.
+		 * Sign a URL using OAuth 1.0.
 		 *
-		 * @param array|string $credentials
-		 * @return $this
+		 * @param string $url The URL to be signed. It may contain query parameters.
+		 * @param string $method HTTP method such as "GET", "POST" and so on.
+		 * @return string The signed URL.
 		 */
-		public function setAuthentication($credentials) {
-			$this->api->setAuthentication($credentials);
-			return $this;
-		}
+		public function sign($url, $method = 'GET') {
+			$parameters = array();
 
-		/**
-		 * @return Api
-		 */
-		public function getVcsApi() {
-			return $this->api;
-		}
-
-		public function getUpdate() {
-			$update = parent::getUpdate();
-
-			if ( isset($update) && !empty($update->download_url) ) {
-				$update->download_url = $this->api->signDownloadUrl($update->download_url);
+			//Parse query parameters.
+			$query = wp_parse_url($url, PHP_URL_QUERY);
+			if ( !empty($query) ) {
+				parse_str($query, $parsedParams);
+				if ( is_array($parsedParams) ) {
+					$parameters = $parsedParams;
+				}
+				//Remove the query string from the URL. We'll replace it later.
+				$url = substr($url, 0, strpos($url, '?'));
 			}
 
-			return $update;
+			$parameters = array_merge(
+				$parameters,
+				array(
+					'oauth_consumer_key' => $this->consumerKey,
+					'oauth_nonce' => $this->nonce(),
+					'oauth_signature_method' => 'HMAC-SHA1',
+					'oauth_timestamp' => time(),
+					'oauth_version' => '1.0',
+				)
+			);
+			unset($parameters['oauth_signature']);
+
+			//Parameters must be sorted alphabetically before signing.
+			ksort($parameters);
+
+			//The most complicated part of the request - generating the signature.
+			//The string to sign contains the HTTP method, the URL path, and all of
+			//our query parameters. Everything is URL encoded. Then we concatenate
+			//them with ampersands into a single string to hash.
+			$encodedVerb = urlencode($method);
+			$encodedUrl = urlencode($url);
+			$encodedParams = urlencode(http_build_query($parameters, '', '&'));
+
+			$stringToSign = $encodedVerb . '&' . $encodedUrl . '&' . $encodedParams;
+
+			//Since we only have one OAuth token (the consumer secret) we only have
+			//to use it as our HMAC key. However, we still have to append an & to it
+			//as if we were using it with additional tokens.
+			$secret = urlencode($this->consumerSecret) . '&';
+
+			//The signature is a hash of the consumer key and the base string. Note
+			//that we have to get the raw output from hash_hmac and base64 encode
+			//the binary data result.
+			$parameters['oauth_signature'] = base64_encode(hash_hmac('sha1', $stringToSign, $secret, true));
+
+			return ($url . '?' . http_build_query($parameters));
 		}
 
-		public function onDisplayConfiguration($panel) {
-			parent::onDisplayConfiguration($panel);
-			$panel->row('Branch', $this->branch);
-			$panel->row('Authentication enabled', $this->api->isAuthenticationEnabled() ? 'Yes' : 'No');
-			$panel->row('API client', get_class($this->api));
+		/**
+		 * Generate a random nonce.
+		 *
+		 * @return string
+		 */
+		private function nonce() {
+			$mt = microtime();
+
+			$rand = null;
+			if ( is_callable('random_bytes') ) {
+				try {
+					$rand = random_bytes(16);
+				} catch (\Exception $ex) {
+					//Fall back to mt_rand (below).
+				}
+			}
+			if ( $rand === null ) {
+				//phpcs:ignore WordPress.WP.AlternativeFunctions.rand_mt_rand
+				$rand = function_exists('wp_rand') ? wp_rand() : mt_rand();
+			}
+
+			return md5($mt . '_' . $rand);
 		}
 	}
 

@@ -1,213 +1,69 @@
 <?php
 namespace YahnisElsts\PluginUpdateChecker\v5p7;
 
-if ( !class_exists(StateStore::class, false) ):
+if ( !class_exists(Utils::class, false) ):
 
-	class StateStore {
+	class Utils {
 		/**
-		 * @var int Last update check timestamp.
-		 */
-		protected $lastCheck = 0;
-
-		/**
-		 * @var string Version number.
-		 */
-		protected $checkedVersion = '';
-
-		/**
-		 * @var Update|null Cached update.
-		 */
-		protected $update = null;
-
-		/**
-		 * @var string Site option name.
-		 */
-		private $optionName = '';
-
-		/**
-		 * @var bool Whether we've already tried to load the state from the database.
-		 */
-		private $isLoaded = false;
-
-		public function __construct($optionName) {
-			$this->optionName = $optionName;
-		}
-
-		/**
-		 * Get time elapsed since the last update check.
+		 * Get a value from a nested array or object based on a path.
 		 *
-		 * If there are no recorded update checks, this method returns a large arbitrary number
-		 * (i.e. time since the Unix epoch).
-		 *
-		 * @return int Elapsed time in seconds.
+		 * @param array|object|null $collection Get an entry from this array.
+		 * @param array|string $path A list of array keys in hierarchy order, or a string path like "foo.bar.baz".
+		 * @param mixed $default The value to return if the specified path is not found.
+		 * @param string $separator Path element separator. Only applies to string paths.
+		 * @return mixed
 		 */
-		public function timeSinceLastCheck() {
-			$this->lazyLoad();
-			return time() - $this->lastCheck;
-		}
-
-		/**
-		 * @return int
-		 */
-		public function getLastCheck() {
-			$this->lazyLoad();
-			return $this->lastCheck;
-		}
-
-		/**
-		 * Set the time of the last update check to the current timestamp.
-		 *
-		 * @return $this
-		 */
-		public function setLastCheckToNow() {
-			$this->lazyLoad();
-			$this->lastCheck = time();
-			return $this;
-		}
-
-		/**
-		 * @return null|Update
-		 */
-		public function getUpdate() {
-			$this->lazyLoad();
-			return $this->update;
-		}
-
-		/**
-		 * @param Update|null $update
-		 * @return $this
-		 */
-		public function setUpdate($update = null) {
-			$this->lazyLoad();
-			$this->update = $update;
-			return $this;
-		}
-
-		/**
-		 * @return string
-		 */
-		public function getCheckedVersion() {
-			$this->lazyLoad();
-			return $this->checkedVersion;
-		}
-
-		/**
-		 * @param string $version
-		 * @return $this
-		 */
-		public function setCheckedVersion($version) {
-			$this->lazyLoad();
-			$this->checkedVersion = strval($version);
-			return $this;
-		}
-
-		/**
-		 * Get translation updates.
-		 *
-		 * @return array
-		 */
-		public function getTranslations() {
-			$this->lazyLoad();
-			if ( isset($this->update, $this->update->translations) ) {
-				return $this->update->translations;
+		public static function get($collection, $path, $default = null, $separator = '.') {
+			if ( is_string($path) ) {
+				$path = explode($separator, $path);
 			}
-			return array();
-		}
 
-		/**
-		 * Set translation updates.
-		 *
-		 * @param array $translationUpdates
-		 */
-		public function setTranslations($translationUpdates) {
-			$this->lazyLoad();
-			if ( isset($this->update) ) {
-				$this->update->translations = $translationUpdates;
-				$this->save();
-			}
-		}
-
-		public function save() {
-			$state = new \stdClass();
-
-			$state->lastCheck = $this->lastCheck;
-			$state->checkedVersion = $this->checkedVersion;
-
-			if ( isset($this->update)) {
-				$state->update = $this->update->toStdClass();
-
-				$updateClass = get_class($this->update);
-				$state->updateClass = $updateClass;
-				$prefix = $this->getLibPrefix();
-				if ( Utils::startsWith($updateClass, $prefix) ) {
-					$state->updateBaseClass = substr($updateClass, strlen($prefix));
+			//Follow the $path into $input as far as possible.
+			$currentValue = $collection;
+			foreach ($path as $node) {
+				if ( is_array($currentValue) && isset($currentValue[$node]) ) {
+					$currentValue = $currentValue[$node];
+				} else if ( is_object($currentValue) && isset($currentValue->$node) ) {
+					$currentValue = $currentValue->$node;
+				} else {
+					return $default;
 				}
 			}
 
-			update_site_option($this->optionName, $state);
-			$this->isLoaded = true;
+			return $currentValue;
 		}
 
 		/**
-		 * @return $this
+		 * Get the first array element that is not empty.
+		 *
+		 * @param array $values
+		 * @param mixed|null $default Returns this value if there are no non-empty elements.
+		 * @return mixed|null
 		 */
-		public function lazyLoad() {
-			if ( !$this->isLoaded ) {
-				$this->load();
-			}
-			return $this;
-		}
-
-		protected function load() {
-			$this->isLoaded = true;
-
-			$state = get_site_option($this->optionName, null);
-
-			if (
-				!is_object($state)
-				//Sanity check: If the Utils class is missing, the plugin is probably in the process
-				//of being deleted (e.g. the old version gets deleted during an update).
-				|| !class_exists(Utils::class)
-			) {
-				$this->lastCheck = 0;
-				$this->checkedVersion = '';
-				$this->update = null;
-				return;
+		public static function findNotEmpty($values, $default = null) {
+			if ( empty($values) ) {
+				return $default;
 			}
 
-			$this->lastCheck = intval(Utils::get($state, 'lastCheck', 0));
-			$this->checkedVersion = Utils::get($state, 'checkedVersion', '');
-			$this->update = null;
-
-			if ( isset($state->update) ) {
-				//This mess is due to the fact that the want the update class from this version
-				//of the library, not the version that saved the update.
-
-				$updateClass = null;
-				if ( isset($state->updateBaseClass) ) {
-					$updateClass = $this->getLibPrefix() . $state->updateBaseClass;
-				} else if ( isset($state->updateClass) ) {
-					$updateClass = $state->updateClass;
-				}
-
-				$factory = array($updateClass, 'fromObject');
-				if ( ($updateClass !== null) && is_callable($factory) ) {
-					$this->update = call_user_func($factory, $state->update);
+			foreach ($values as $value) {
+				if ( !empty($value) ) {
+					return $value;
 				}
 			}
+
+			return $default;
 		}
 
-		public function delete() {
-			delete_site_option($this->optionName);
-
-			$this->lastCheck = 0;
-			$this->checkedVersion = '';
-			$this->update = null;
-		}
-
-		private function getLibPrefix() {
-			//This assumes that the current class is at the top of the versioned namespace.
-			return __NAMESPACE__ . '\\';
+		/**
+		 * Check if the input string starts with the specified prefix.
+		 *
+		 * @param string $input
+		 * @param string $prefix
+		 * @return bool
+		 */
+		public static function startsWith($input, $prefix) {
+			$length = strlen($prefix);
+			return (substr($input, 0, $length) === $prefix);
 		}
 	}
 

@@ -2,106 +2,81 @@
 
 namespace YahnisElsts\PluginUpdateChecker\v5p7\Vcs;
 
-if ( !trait_exists(ReleaseFilteringFeature::class, false) ) :
+use YahnisElsts\PluginUpdateChecker\v5p7\Theme;
+use YahnisElsts\PluginUpdateChecker\v5p7\Utils;
 
-	trait ReleaseFilteringFeature {
-		/**
-		 * @var callable|null
-		 */
-		protected $releaseFilterCallback = null;
-		/**
-		 * @var int
-		 */
-		protected $releaseFilterMaxReleases = 1;
-		/**
-		 * @var string One of the Api::RELEASE_FILTER_* constants.
-		 */
-		protected $releaseFilterByType = Api::RELEASE_FILTER_SKIP_PRERELEASE;
+if ( !class_exists(ThemeUpdateChecker::class, false) ):
+
+	class ThemeUpdateChecker extends Theme\UpdateChecker implements BaseChecker {
+		use VcsCheckerMethods;
 
 		/**
-		 * Set a custom release filter.
+		 * ThemeUpdateChecker constructor.
 		 *
-		 * Setting a new filter will override the old filter, if any.
-		 *
-		 * @param callable $callback A callback that accepts a version number and a release
-		 *                           object, and returns a boolean.
-		 * @param int $releaseTypes  One of the Api::RELEASE_FILTER_* constants.
-		 * @param int $maxReleases   Optional. The maximum number of recent releases to examine
-		 *                           when trying to find a release that matches the filter. 1 to 100.
-		 * @return $this
+		 * @param Api $api
+		 * @param null $stylesheet
+		 * @param null $customSlug
+		 * @param int $checkPeriod
+		 * @param string $optionName
 		 */
-		public function setReleaseFilter(
-			$callback,
-			$releaseTypes = Api::RELEASE_FILTER_SKIP_PRERELEASE,
-			$maxReleases = 20
-		) {
-			if ( $maxReleases > 100 ) {
-				throw new \InvalidArgumentException(sprintf(
-					'The max number of releases is too high (%d). It must be 100 or less.',
-					$maxReleases
-				));
-			} else if ( $maxReleases < 1 ) {
-				throw new \InvalidArgumentException(sprintf(
-					'The max number of releases is too low (%d). It must be at least 1.',
-					$maxReleases
-				));
+		public function __construct($api, $stylesheet = null, $customSlug = null, $checkPeriod = 12, $optionName = '') {
+			$this->api = $api;
+
+			parent::__construct($api->getRepositoryUrl(), $stylesheet, $customSlug, $checkPeriod, $optionName);
+
+			$this->api->setHttpFilterName($this->getUniqueName('request_update_options'));
+			$this->api->setStrategyFilterName($this->getUniqueName('vcs_update_detection_strategies'));
+			$this->api->setSlug($this->slug);
+		}
+
+		public function requestUpdate() {
+			$api = $this->api;
+			$api->setLocalDirectory($this->package->getAbsoluteDirectoryPath());
+
+			$update = new Theme\Update();
+			$update->slug = $this->slug;
+
+			//Figure out which reference (tag or branch) we'll use to get the latest version of the theme.
+			$updateSource = $api->chooseReference($this->branch);
+			if ( $updateSource ) {
+				$ref = $updateSource->name;
+				$update->download_url = $updateSource->downloadUrl;
+			} else {
+				do_action(
+					'puc_api_error',
+					new \WP_Error(
+						'puc-no-update-source',
+						'Could not retrieve version information from the repository. '
+						. 'This usually means that the update checker either can\'t connect '
+						. 'to the repository or it\'s configured incorrectly.'
+					),
+					null, null, $this->slug
+				);
+				$ref = $this->branch;
 			}
 
-			$this->releaseFilterCallback = $callback;
-			$this->releaseFilterByType = $releaseTypes;
-			$this->releaseFilterMaxReleases = $maxReleases;
-			return $this;
-		}
+			//Get headers from the main stylesheet in this branch/tag. Its "Version" header and other metadata
+			//are what the WordPress install will actually see after upgrading, so they take precedence over releases/tags.
+			$remoteHeader = $this->package->getFileHeader($api->getRemoteFile('style.css', $ref));
+			$update->version = Utils::findNotEmpty(array(
+				$remoteHeader['Version'],
+				Utils::get($updateSource, 'version'),
+			));
 
-		/**
-		 * Filter releases by their version number.
-		 *
-		 * @param string $regex A regular expression. The release version number must match this regex.
-		 * @param int $releaseTypes
-		 * @param int $maxReleasesToExamine
-		 * @return $this
-		 * @noinspection PhpUnused -- Public API
-		 */
-		public function setReleaseVersionFilter(
-			$regex,
-			$releaseTypes = Api::RELEASE_FILTER_SKIP_PRERELEASE,
-			$maxReleasesToExamine = 20
-		) {
-			return $this->setReleaseFilter(
-				function ($versionNumber) use ($regex) {
-					return (preg_match($regex, $versionNumber) === 1);
-				},
-				$releaseTypes,
-				$maxReleasesToExamine
-			);
-		}
+			//The details URL defaults to the Theme URI header or the repository URL.
+			$update->details_url = Utils::findNotEmpty(array(
+				$remoteHeader['ThemeURI'],
+				$this->package->getHeaderValue('ThemeURI'),
+				$this->metadataUrl,
+			));
 
-		/**
-		 * @param string $versionNumber The detected release version number.
-		 * @param object $releaseObject Varies depending on the host/API.
-		 * @return bool
-		 */
-		protected function matchesCustomReleaseFilter($versionNumber, $releaseObject) {
-			if ( !is_callable($this->releaseFilterCallback) ) {
-				return true; //No custom filter.
+			if ( empty($update->version) ) {
+				//It looks like we didn't find a valid update after all.
+				$update = null;
 			}
-			return call_user_func($this->releaseFilterCallback, $versionNumber, $releaseObject);
-		}
 
-		/**
-		 * @return bool
-		 */
-		protected function shouldSkipPreReleases() {
-			//Maybe this could be a bitfield in the future, if we need to support
-			//more release types.
-			return ($this->releaseFilterByType !== Api::RELEASE_FILTER_ALL);
-		}
-
-		/**
-		 * @return bool
-		 */
-		protected function hasCustomReleaseFilter() {
-			return isset($this->releaseFilterCallback) && is_callable($this->releaseFilterCallback);
+			$update = $this->filterUpdateResult($update);
+			return $update;
 		}
 	}
 

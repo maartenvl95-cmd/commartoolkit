@@ -1,67 +1,89 @@
 <?php
 /**
- * Module: standaardrol voor nieuwe gebruikers.
- *
- * WordPress toont in Instellingen → Algemeen niet altijd alle rollen in het
- * dropdownmenu (o.a. Redacteur/Editor en Beheerder kunnen door andere plugins
- * uit `editable_roles` gefilterd zijn). Deze module zet de standaardrol via de
- * `option_default_role`-filter, dus onafhankelijk van dat dropdownmenu.
- *
- * @package COMMAR_Toolkit
+ * Plugin Name: COMMAR Toolkit
+ * Plugin URI:  https://commar.nl
+ * Description: Verzamelt losse snippets, CSS en tweaks in één overzichtelijke, modulaire plugin. Elke module is los in- en uit te schakelen via Instellingen → COMMAR Toolkit.
+ * Version:     1.4.1
+ * Author:      COMMAR
+ * Author URI:  https://commar.nl
+ * License:     GPL-2.0-or-later
+ * Text Domain: commar-toolkit
+ * Requires at least: 6.0
+ * Requires PHP: 7.4
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-class CT_Module_Default_Role extends CT_Module {
+define( 'COMMAR_TOOLKIT_VERSION', '1.4.1' );
+define( 'COMMAR_TOOLKIT_FILE', __FILE__ );
+define( 'COMMAR_TOOLKIT_DIR', plugin_dir_path( __FILE__ ) );
+define( 'COMMAR_TOOLKIT_URL', plugin_dir_url( __FILE__ ) );
+define( 'COMMAR_TOOLKIT_OPTION', 'commar_toolkit_settings' );
 
-	public function id() {
-		return 'default_role';
+/**
+ * Bron voor automatische updates op alle sites.
+ *
+ * Zet hier (of in wp-config.php) de URL van je GitHub-repo, bijv.
+ * 'https://github.com/jouw-account/commar-toolkit/'. Laat je 'm leeg, dan
+ * wordt er niet op updates gecontroleerd en gebeurt er niets.
+ */
+if ( ! defined( 'COMMAR_TOOLKIT_UPDATE_REPO' ) ) {
+	define( 'COMMAR_TOOLKIT_UPDATE_REPO', 'https://github.com/maartenvl95-cmd/commartoolkit' );
+}
+
+/**
+ * Zelf-update via Plugin Update Checker, alleen als er een repo is ingesteld.
+ */
+function commar_toolkit_bootstrap_updates() {
+	if ( '' === COMMAR_TOOLKIT_UPDATE_REPO ) {
+		return;
 	}
 
-	public function title() {
-		return __( 'Standaardrol nieuwe gebruikers', 'commar-toolkit' );
+	$loader = COMMAR_TOOLKIT_DIR . 'vendor/plugin-update-checker/plugin-update-checker.php';
+	if ( ! file_exists( $loader ) ) {
+		return;
+	}
+	require_once $loader;
+
+	$factory = '\\YahnisElsts\\PluginUpdateChecker\\v5\\PucFactory';
+	if ( ! class_exists( $factory ) ) {
+		return;
 	}
 
-	public function description() {
-		return __( 'Bepaalt welke rol nieuwe gebruikers krijgen — ook rollen die WordPress standaard niet in het dropdownmenu toont (zoals Redacteur).', 'commar-toolkit' );
-	}
+	$checker = $factory::buildUpdateChecker(
+		COMMAR_TOOLKIT_UPDATE_REPO,
+		COMMAR_TOOLKIT_FILE,
+		'commar-toolkit'
+	);
 
-	public function fields() {
-		$options = array( '' => __( '— WordPress-standaard —', 'commar-toolkit' ) );
-
-		if ( function_exists( 'wp_roles' ) ) {
-			foreach ( wp_roles()->get_names() as $slug => $name ) {
-				$options[ $slug ] = translate_user_role( $name );
-			}
-		}
-
-		return array(
-			array(
-				'key'     => 'role',
-				'label'   => __( 'Rol', 'commar-toolkit' ),
-				'type'    => 'select',
-				'options' => $options,
-				'default' => 'editor',
-				'help'    => __( 'Geldt voor nieuw geregistreerde gebruikers en als voorselectie bij "Nieuwe gebruiker".', 'commar-toolkit' ),
-			),
-		);
-	}
-
-	public function run() {
-		add_filter( 'option_default_role', array( $this, 'filter_role' ) );
+	// Updates uit GitHub-releases halen (gebruik release-assets als die er zijn).
+	$api = $checker->getVcsApi();
+	if ( $api && method_exists( $api, 'enableReleaseAssets' ) ) {
+		$api->enableReleaseAssets();
 	}
 
 	/**
-	 * @param string $current
-	 * @return string
+	 * Optioneel: token voor een privé-repo (definieer in wp-config.php).
 	 */
-	public function filter_role( $current ) {
-		$chosen = $this->get( 'role' );
-		if ( $chosen && get_role( $chosen ) ) {
-			return $chosen;
-		}
-		return $current;
+	if ( defined( 'COMMAR_TOOLKIT_UPDATE_TOKEN' ) && COMMAR_TOOLKIT_UPDATE_TOKEN ) {
+		$checker->setAuthentication( COMMAR_TOOLKIT_UPDATE_TOKEN );
 	}
 }
+commar_toolkit_bootstrap_updates();
+
+require_once COMMAR_TOOLKIT_DIR . 'includes/abstract-ct-module.php';
+require_once COMMAR_TOOLKIT_DIR . 'includes/class-ct-settings.php';
+require_once COMMAR_TOOLKIT_DIR . 'includes/class-ct-plugin.php';
+
+/**
+ * Hoofd-instantie ophalen.
+ *
+ * @return CT_Plugin
+ */
+function commar_toolkit() {
+	return CT_Plugin::instance();
+}
+
+commar_toolkit();

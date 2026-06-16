@@ -1,74 +1,54 @@
-<?php
-/**
- * Module: eigen tekstkleuren in de klassieke (TinyMCE) editor.
- *
- * Werkt o.a. in de Elementor "Tekstverwerker"-widget, die TinyMCE gebruikt.
- *
- * @package COMMAR_Toolkit
- */
+jQuery(function($) {
 
-if ( ! defined( 'ABSPATH' ) ) {
-	exit;
-}
+	function runAjaxAction(button, action) {
+		button = $(button);
+		var panel = button.closest('.puc-debug-bar-panel-v5');
+		var responseBox = button.closest('td').find('.puc-ajax-response');
 
-class CT_Module_Editor_Colors extends CT_Module {
-
-	public function id() {
-		return 'editor_colors';
-	}
-
-	public function title() {
-		return __( 'Eigen tekstkleuren (editor)', 'commar-toolkit' );
-	}
-
-	public function description() {
-		return __( 'Voegt eigen kleuren toe aan de tekstkleur-kiezer van de klassieke / TinyMCE-editor.', 'commar-toolkit' );
-	}
-
-	public function fields() {
-		return array(
-			array(
-				'key'     => 'colors',
-				'label'   => __( 'Kleuren', 'commar-toolkit' ),
-				'type'    => 'textarea',
-				'default' => "58B465, Tussenkop groen\nEE7444, Tussenkop oranje\n4D326A, Tussenkop paars\nC64F59, Tussenkop rood\n3AADC7, Tussenkop blauw",
-				'help'    => __( 'Eén kleur per regel: HEX, naam. Het hekje (#) mag, maar hoeft niet.', 'commar-toolkit' ),
-			),
+		responseBox.text('Processing...').show();
+		$.post(
+			ajaxurl,
+			{
+				action  : action,
+				uid     : panel.data('uid'),
+				_wpnonce: panel.data('nonce')
+			},
+			function(data) {
+				//The response contains HTML that should already be escaped in server-side code.
+				//phpcs:ignore WordPressVIPMinimum.JS.HTMLExecutingFunctions.html
+				responseBox.html(data);
+			},
+			'html'
 		);
 	}
 
-	public function run() {
-		add_filter( 'tiny_mce_before_init', array( $this, 'apply_colors' ) );
-	}
+	$('.puc-debug-bar-panel-v5 input[name="puc-check-now-button"]').on('click', function() {
+		runAjaxAction(this, 'puc_v5_debug_check_now');
+		return false;
+	});
 
-	public function apply_colors( $init ) {
-		$lines = preg_split( '/\r\n|\r|\n/', (string) $this->get( 'colors' ) );
-		$pairs = array();
+	$('.puc-debug-bar-panel-v5 input[name="puc-request-info-button"]').on('click', function() {
+		runAjaxAction(this, 'puc_v5_debug_request_info');
+		return false;
+	});
 
-		foreach ( (array) $lines as $line ) {
-			$line = trim( $line );
-			if ( '' === $line ) {
-				continue;
-			}
 
-			$parts = array_map( 'trim', explode( ',', $line, 2 ) );
-			$hex   = ltrim( $parts[0], '#' );
+	// Debug Bar uses the panel class name as part of its link and container IDs. This means we can
+	// end up with multiple identical IDs if more than one plugin uses the update checker library.
+	// Fix it by replacing the class name with the plugin slug.
+	var panels = $('#debug-menu-targets').find('.puc-debug-bar-panel-v5');
+	panels.each(function() {
+		var panel = $(this);
+		var uid = panel.data('uid');
+		var target = panel.closest('.debug-menu-target');
 
-			if ( ! preg_match( '/^[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/', $hex ) ) {
-				continue;
-			}
+		//Change the panel wrapper ID.
+		target.attr('id', 'debug-menu-target-puc-' + uid);
 
-			$name    = isset( $parts[1] ) ? str_replace( '"', '', $parts[1] ) : $hex;
-			$pairs[] = '"' . $hex . '", "' . $name . '"';
-		}
-
-		if ( empty( $pairs ) ) {
-			return $init;
-		}
-
-		$init['textcolor_map']  = '[' . implode( ', ', $pairs ) . ']';
-		$init['textcolor_rows'] = 1;
-
-		return $init;
-	}
-}
+		//Change the menu link ID as well and point it at the new target ID.
+		$('#debug-bar-menu').find('.puc-debug-menu-link-' + uid)
+			.closest('.debug-menu-link')
+			.attr('id', 'debug-menu-link-puc-' + uid)
+			.attr('href', '#' + target.attr('id'));
+	});
+});
